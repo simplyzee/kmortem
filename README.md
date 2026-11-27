@@ -168,7 +168,7 @@ Reports are deleted automatically once they're older than the retention period.
 
 | Helm value | Default | Description |
 |------------|---------|-------------|
-| `retentionTTL` | `720h` | How long reports are kept (30 days). Any Go duration, e.g. `48h`. An invalid value falls back to the default. Sets `KMORTEM_RETENTION_TTL`. |
+| `retentionTTL` | `720h` | How long reports are kept (30 days). Any Go duration, e.g. `48h`. Must be positive. An invalid, zero or negative value falls back to the default and is logged at startup. Sets `KMORTEM_RETENTION_TTL`. |
 | `namespace.name` | `kmortem` | Namespace the operator runs in |
 | `namespace.create` | `false` | Create the namespace as part of the chart. Usually you'd use `--create-namespace` instead. |
 | `installCRDs` | `true` | Install the `NodeReport` CRD. Set to `false` if you manage CRDs separately, e.g. with GitOps. |

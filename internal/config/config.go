@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"time"
 )
@@ -34,15 +35,24 @@ func Default() *Config {
 //
 // Supported environment variables:
 //
-//	KMORTEM_RETENTION_TTL - duration string, e.g. "720h" (default: 720h / 30 days)
-func LoadFromEnv() *Config {
+//	KMORTEM_RETENTION_TTL - positive duration string, e.g. "720h" (default: 720h / 30 days)
+//
+// A value that is not a valid positive duration is ignored in favour of the
+// default, and returned as an error so the caller can warn about it: a zero
+// or negative TTL would otherwise delete every report as soon as it completed.
+func LoadFromEnv() (*Config, error) {
 	cfg := Default()
 
 	if v := os.Getenv("KMORTEM_RETENTION_TTL"); v != "" {
-		if d, err := time.ParseDuration(v); err == nil {
-			cfg.Retention.TTL = d
+		d, err := time.ParseDuration(v)
+		switch {
+		case err != nil:
+			return cfg, fmt.Errorf("KMORTEM_RETENTION_TTL=%q is not a valid duration (use e.g. 720h); using the default %s", v, defaultRetentionTTL)
+		case d <= 0:
+			return cfg, fmt.Errorf("KMORTEM_RETENTION_TTL=%q must be positive; using the default %s", v, defaultRetentionTTL)
 		}
+		cfg.Retention.TTL = d
 	}
 
-	return cfg
+	return cfg, nil
 }

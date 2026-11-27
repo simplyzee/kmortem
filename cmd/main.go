@@ -55,7 +55,11 @@ func main() {
 	rootCtx := ctrl.SetupSignalHandler()
 
 	// Load configuration from environment.
-	cfg := config.LoadFromEnv()
+	cfg, err := config.LoadFromEnv()
+	if err != nil {
+		setupLog.Error(err, "ignoring invalid configuration")
+	}
+	setupLog.Info("configuration loaded", "retentionTTL", cfg.Retention.TTL.String())
 
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
 		Scheme: scheme,
