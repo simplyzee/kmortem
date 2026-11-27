@@ -125,9 +125,10 @@ Instance details come from node labels and `spec.providerID`, so kmortem doesn't
 
 kmortem watches every Node and treats it as terminating when any of these is true:
 
-- It has the `node.kubernetes.io/unschedulable` taint (it was cordoned or is being drained)
+- It was cordoned or is being drained (`spec.unschedulable`, or the `node.kubernetes.io/unschedulable` taint)
+- cluster-autoscaler is removing it (the `ToBeDeletedByClusterAutoscaler` taint, or the `cluster-autoscaler.kubernetes.io/scale-down` annotation)
+- Karpenter is disrupting it (the `karpenter.sh/disrupted` taint)
 - Its `Ready` condition is `False` or `Unknown`
-- It has the `cluster-autoscaler.kubernetes.io/scale-down` annotation
 - It has a deletion timestamp
 
 Karpenter nodes that are still starting up are ignored. A new node can briefly look unschedulable or not ready while it registers, and without this check every scale-up would produce a false report.
@@ -137,12 +138,12 @@ Karpenter nodes that are still starting up are ignored. A new node can briefly l
 | Signal | Cause |
 |--------|-------|
 | Karpenter's `karpenter.sh/disrupted` taint on a spot node | `SpotInterruption` |
-| `cluster-autoscaler.kubernetes.io/scale-down` annotation | `ClusterAutoscalerScaleDown` |
+| `ToBeDeletedByClusterAutoscaler` taint or `cluster-autoscaler.kubernetes.io/scale-down` annotation | `ClusterAutoscalerScaleDown` |
 | `MemoryPressure`, `DiskPressure` or `PIDPressure` is `True` | `NodeConditionFailure` |
-| `node.kubernetes.io/unschedulable` taint and nothing else | `ManualDrain` |
+| Cordoned (`spec.unschedulable` or the `node.kubernetes.io/unschedulable` taint) and nothing else | `ManualDrain` |
 | None of the above | `Unknown` |
 
-Rules are checked from top to bottom, and the first match wins. `initiatedBy` is `cluster-autoscaler` when the autoscaler annotation is present. Otherwise it's the field manager that last changed the node's taints, such as `karpenter` or `kubectl`.
+Rules are checked from top to bottom, and the first match wins. `initiatedBy` is `cluster-autoscaler` when the autoscaler's taint or annotation is present. Otherwise it's the field manager that last changed the node's taints, such as `karpenter` or `kubectl`.
 
 ### Collecting the evidence
 

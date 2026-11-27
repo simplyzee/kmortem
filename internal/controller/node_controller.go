@@ -29,6 +29,11 @@ const (
 	nodeUnschedulableTaint = "node.kubernetes.io/unschedulable"
 
 	clusterAutoscalerScaleDown = "cluster-autoscaler.kubernetes.io/scale-down"
+	// clusterAutoscalerToBeDeletedTaint is the NoSchedule taint
+	// cluster-autoscaler puts on a node it has chosen to remove, before
+	// draining it. The autoscaler does not cordon the node by default, so
+	// this taint is usually the first and only scale-down signal.
+	clusterAutoscalerToBeDeletedTaint = "ToBeDeletedByClusterAutoscaler"
 
 	// Karpenter signals.
 	karpenterDisruptedTaint    = "karpenter.sh/disrupted"
@@ -127,11 +132,23 @@ func isTerminating(node *corev1.Node) bool {
 		return false
 	}
 
-	// Signal 1: unschedulable taint (node cordoned / drain initiated).
+	// Signal 1: node cordoned / drain initiated. spec.unschedulable is set
+	// by `kubectl cordon` immediately; the matching taint is added by the
+	// node lifecycle controller shortly after.
+	if node.Spec.Unschedulable {
+		return true
+	}
 	for _, taint := range node.Spec.Taints {
 		if taint.Key == nodeUnschedulableTaint {
 			return true
 		}
+	}
+
+	// Signal 1b: an autoscaler has started removing the node. Neither
+	// cluster-autoscaler nor Karpenter cordons the node, so without these
+	// the node would only be noticed once it had a deletion timestamp.
+	if isClusterAutoscalerScalingDown(node) || isKarpenterDisrupting(node) {
+		return true
 	}
 
 	// Signal 2: Ready condition flipped to False or Unknown.
@@ -164,8 +181,8 @@ func classifyTerminationCause(_ context.Context, node *corev1.Node) v1alpha1.Ter
 		return v1alpha1.TerminationCauseSpotInterruption
 	}
 
-	// Cluster autoscaler annotation.
-	if _, ok := node.Annotations[clusterAutoscalerScaleDown]; ok {
+	// Cluster autoscaler scale-down.
+	if isClusterAutoscalerScalingDown(node) {
 		return v1alpha1.TerminationCauseClusterAutoscalerScaleDown
 	}
 
@@ -179,7 +196,10 @@ func classifyTerminationCause(_ context.Context, node *corev1.Node) v1alpha1.Ter
 		}
 	}
 
-	// Manual drain: unschedulable taint without other signals.
+	// Manual drain: cordoned without other signals.
+	if node.Spec.Unschedulable {
+		return v1alpha1.TerminationCauseManualDrain
+	}
 	for _, taint := range node.Spec.Taints {
 		if taint.Key == nodeUnschedulableTaint {
 			return v1alpha1.TerminationCauseManualDrain
@@ -187,6 +207,21 @@ func classifyTerminationCause(_ context.Context, node *corev1.Node) v1alpha1.Ter
 	}
 
 	return v1alpha1.TerminationCauseUnknown
+}
+
+// isClusterAutoscalerScalingDown returns true if cluster-autoscaler has
+// marked the node for removal, either with its ToBeDeletedByClusterAutoscaler
+// taint or the legacy scale-down annotation.
+func isClusterAutoscalerScalingDown(node *corev1.Node) bool {
+	if _, ok := node.Annotations[clusterAutoscalerScaleDown]; ok {
+		return true
+	}
+	for _, taint := range node.Spec.Taints {
+		if taint.Key == clusterAutoscalerToBeDeletedTaint {
+			return true
+		}
+	}
+	return false
 }
 
 // isKarpenterDisrupting returns true if Karpenter has set its disrupted taint,
@@ -301,8 +336,8 @@ func (r *NodeReconciler) createNodeReport(ctx context.Context, node *corev1.Node
 // resolveInitiatedBy inspects the node's managed fields to determine which
 // field manager last set spec.taints, indicating who triggered the drain.
 func resolveInitiatedBy(node *corev1.Node) string {
-	// Cluster-autoscaler is identified by annotation.
-	if _, ok := node.Annotations[clusterAutoscalerScaleDown]; ok {
+	// Cluster-autoscaler is identified by its taint or annotation.
+	if isClusterAutoscalerScalingDown(node) {
 		return "cluster-autoscaler"
 	}
 
