@@ -284,6 +284,10 @@ func (r *NodeReconciler) createNodeReport(ctx context.Context, node *corev1.Node
 		},
 	}
 
+	// The API server ignores status on create when the status subresource is
+	// enabled, so keep it aside and write it separately below.
+	status := report.Status
+
 	if err := r.Create(ctx, report); err != nil {
 		if errors.IsAlreadyExists(err) {
 			// Fetch the existing report to continue collection against it.
@@ -293,6 +297,14 @@ func (r *NodeReconciler) createNodeReport(ctx context.Context, node *corev1.Node
 			return report, nil
 		}
 		return nil, err
+	}
+
+	// Best effort: without this the report shows an empty phase until
+	// collection finishes. The NodeReportReconciler treats "" as Collecting,
+	// so a failure here is logged but not fatal.
+	report.Status = status
+	if err := r.Status().Update(ctx, report); err != nil {
+		log.FromContext(ctx).Error(err, "failed to set NodeReport phase to Collecting", "nodereport", name)
 	}
 
 	return report, nil

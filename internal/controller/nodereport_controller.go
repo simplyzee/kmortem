@@ -14,12 +14,24 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/thomaschaplin/kmortem/api/v1alpha1"
+	"github.com/thomaschaplin/kmortem/internal/collector"
 	"github.com/thomaschaplin/kmortem/internal/config"
 )
 
 const (
 	// collectingRequeueAfter is how often to check a Collecting NodeReport.
 	collectingRequeueAfter = 5 * time.Second
+
+	// staleCollectionAfter is how long a report may stay Collecting before it
+	// is considered abandoned: longer than the collection timeout plus the
+	// time the pipeline allows itself to save the result. Past this, no
+	// collection goroutine can still be working on it, for example because
+	// the operator restarted mid-collection.
+	staleCollectionAfter = collectionTimeout + collector.FinaliseTimeout + 30*time.Second
+
+	// reasonCollectionInterrupted marks a report finalised by the
+	// reconciler rather than by the collection pipeline.
+	reasonCollectionInterrupted = "CollectionInterrupted"
 )
 
 // NodeReportReconciler manages the lifecycle of NodeReport objects:
@@ -45,8 +57,17 @@ func (r *NodeReportReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 
 	switch report.Status.Phase {
 	case v1alpha1.StatusPhaseCollecting, "":
-		// Requeue to check if collection has finished.
-		return ctrl.Result{RequeueAfter: collectingRequeueAfter}, nil
+		age := time.Since(report.CreationTimestamp.Time)
+		if age < staleCollectionAfter {
+			// Requeue to check if collection has finished.
+			return ctrl.Result{RequeueAfter: collectingRequeueAfter}, nil
+		}
+		// Nothing is collecting this report any more. Finalise it so it shows
+		// up as done and is cleaned up by the retention TTL, instead of
+		// staying Collecting (and being requeued) forever.
+		logger.Info("NodeReport collection did not finish; marking it Complete", "nodereport", report.Name, "age", age.Round(time.Second))
+		return r.transitionTo(ctx, &report, v1alpha1.StatusPhaseComplete, reasonCollectionInterrupted,
+			"Collection did not finish, for example because the operator restarted; the report may be incomplete")
 
 	case v1alpha1.StatusPhaseComplete:
 		return r.reconcileComplete(ctx, &report)
@@ -87,7 +108,7 @@ func (r *NodeReportReconciler) deleteReport(ctx context.Context, report *v1alpha
 }
 
 // transitionTo updates the NodeReport status to the given phase.
-func (r *NodeReportReconciler) transitionTo(ctx context.Context, report *v1alpha1.NodeReport, phase v1alpha1.StatusPhase, message string) (ctrl.Result, error) {
+func (r *NodeReportReconciler) transitionTo(ctx context.Context, report *v1alpha1.NodeReport, phase v1alpha1.StatusPhase, reason, message string) (ctrl.Result, error) {
 	report.Status.Phase = phase
 	report.Status.Message = message
 
@@ -95,7 +116,7 @@ func (r *NodeReportReconciler) transitionTo(ctx context.Context, report *v1alpha
 	newCondition := v1alpha1.NodeReportStatusCondition{
 		Type:               string(phase),
 		Status:             "True",
-		Reason:             string(phase),
+		Reason:             reason,
 		Message:            message,
 		LastTransitionTime: &now,
 	}

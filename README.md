@@ -162,6 +162,8 @@ Collection has a 90-second limit, which fits inside the 2-minute AWS spot interr
 | `Collecting` | Evidence is being gathered |
 | `Complete` | Collection has finished, and the retention period has started |
 
+If collection never finishes, for example because the operator restarted part-way through, the report is marked `Complete` about two minutes after it was created, with a `CollectionInterrupted` condition, so it doesn't stay `Collecting` forever and is still cleaned up.
+
 Reports are deleted automatically once they're older than the retention period.
 
 ## Configuration

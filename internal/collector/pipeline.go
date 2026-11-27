@@ -5,15 +5,23 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/sync/errgroup"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/thomaschaplin/kmortem/api/v1alpha1"
 	kmortemconfig "github.com/thomaschaplin/kmortem/internal/config"
 )
+
+// FinaliseTimeout bounds the API writes that persist a finished report. They
+// get their own budget so that a collection that used up its whole timeout
+// can still save what it gathered.
+const FinaliseTimeout = 15 * time.Second
 
 // Pipeline orchestrates the hot and warm collector groups in parallel.
 // Hot collectors run against data that may disappear when the node dies.
@@ -127,20 +135,46 @@ func (p *Pipeline) finalise(ctx context.Context, report *v1alpha1.NodeReport, ho
 
 	report.Status.Conditions = conditions
 
-	// Save the status we intend to write — client.Update refreshes report from
-	// the server response, which has an empty status subresource and would
-	// overwrite the fields we just set.
-	status := report.Status
+	// ctx may already have expired if the collectors used the whole
+	// collection timeout. Persist with a fresh deadline so the evidence that
+	// was gathered is not lost and the report does not stay Collecting.
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), FinaliseTimeout)
+	defer cancel()
+	logger := log.FromContext(ctx).WithValues("nodereport", report.Name)
 
-	// Persist the collected spec data (pods, node metadata, etc.) to the API server.
-	if err := p.client.Update(ctx, report); err != nil {
-		_ = err
+	// Keep what we intend to write: Update refreshes report from the server
+	// response, which would overwrite the fields we just set.
+	spec := *report.Spec.DeepCopy()
+	status := *report.Status.DeepCopy()
+	key := client.ObjectKeyFromObject(report)
+
+	// Persist the collected spec data (pods, node metadata, etc.). On a
+	// conflict, re-read the object and re-apply our spec.
+	attempt := 0
+	if err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+		if attempt++; attempt > 1 {
+			if err := p.client.Get(writeCtx, key, report); err != nil {
+				return err
+			}
+		}
+		report.Spec = *spec.DeepCopy()
+		return p.client.Update(writeCtx, report)
+	}); err != nil {
+		logger.Error(err, "failed to save collected evidence to NodeReport spec")
 	}
 
-	// Restore the status and persist it via the status subresource.
-	report.Status = status
-	if err := p.client.Status().Update(ctx, report); err != nil {
-		_ = err
+	// Persist the status via the status subresource, retrying the same way.
+	attempt = 0
+	if err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+		if attempt++; attempt > 1 {
+			if err := p.client.Get(writeCtx, key, report); err != nil {
+				return err
+			}
+		}
+		report.Status = *status.DeepCopy()
+		return p.client.Status().Update(writeCtx, report)
+	}); err != nil {
+		logger.Error(err, "failed to mark NodeReport Complete")
 	}
 }
 
